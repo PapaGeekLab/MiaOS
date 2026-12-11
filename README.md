@@ -33,6 +33,8 @@ Les secrets (jeton Home Assistant, identifiants Jellyfin…) ne sont **jamais** 
 
 ## Installation
 
+> 🧪 **Première version publique.** MiaOS tourne tous les jours chez nous, mais l'installation sur une autre machine (`configurer.sh`) est toute neuve. Un souci ? Ouvrez une *issue*, ça aide beaucoup.
+
 ```bash
 sudo dnf install git ImageMagick
 git clone https://github.com/PapaGeekLab/MiaOS.git ~/miaos
