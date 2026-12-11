@@ -55,9 +55,9 @@ Chaque partie peut aussi s'installer seule (`./install-theme.sh`, `./install-mai
 
 MiaOS est gratuit et le restera. S'il vous rend service, vous pouvez soutenir son développement :
 
-[![Offrez-moi un café sur Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/A_REMPLIR) <!-- À REMPLIR avant publication : adresse Ko-fi -->
+[![Offrez-moi un café sur Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/papageeklab)
 
-Le bouton « ❤️ Sponsor » en haut de la page permet aussi un soutien par GitHub Sponsors. Vous pouvez aussi laisser une ⭐ sur GitHub : ça fait toujours plaisir, et ça aide d'autres personnes à trouver le projet.
+Le bouton « ❤️ Sponsor » en haut de la page mène au même endroit. Vous pouvez aussi laisser une ⭐ sur GitHub : ça fait toujours plaisir, et ça aide d'autres personnes à trouver le projet.
 
 Les tutos, l'histoire du projet et nos autres bricolages : **[PapaGeekLab](https://papageeklab.com)**.
 
