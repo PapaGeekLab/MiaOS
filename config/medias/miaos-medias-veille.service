@@ -1,0 +1,7 @@
+[Unit]
+Description=MiaOS — nouveautés Jellyfin (notification « Prêt à regarder »)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/miaos-medias veille

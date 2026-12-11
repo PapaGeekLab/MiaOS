@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""MiaOS — module KRunner « Maison » (recommandation n°12).
+Taper le nom d'une lumière, d'une prise ou d'une scène Home Assistant dans « Rechercher dans MiaOS »
+→ Entrée bascule (allume/éteint) ou lance la scène. Boutons « Allumer » / « Éteindre » en plus.
+Lancé à la demande par D-Bus (org.miaos.KRunnerMaison), s'arrête seul après 10 min sans requête.
+Le jeton est lu dans ~/.config/miaos/secrets.env (HA_TOKEN, HA_URL facultatif).
+"""
+import json, re, shlex, time, unicodedata, urllib.request
+from pathlib import Path
+
+import dbus, dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+SERVICE, CHEMIN, IFACE = "org.miaos.KRunnerMaison", "/maison", "org.kde.krunner1"
+INACTIF_MAX = 600          # s avant arrêt automatique
+CACHE_DUREE = 60           # s de validité de la liste des entités
+DOMAINES = {               # domaine → (libellé, icône, basculable)
+    "light": ("Lumière", "lightbulb", True),
+    "switch": ("Prise", "system-switch-user", True),
+    "fan": ("Ventilateur", "weather-windy", True),
+    "input_boolean": ("Interrupteur", "checkbox", True),
+    "cover": ("Volet", "view-split-top-bottom", True),
+    "scene": ("Scène", "games-config-theme", False),
+    "script": ("Script", "system-run", False),
+}
+EXCLUSIONS = Path.home() / ".config/miaos/krunner-maison-exclusions.txt"
+ETATS = {"on": "allumé", "off": "éteint", "open": "ouvert", "closed": "fermé"}
+
+
+def secrets():
+    s = {}
+    try:
+        for ligne in (Path.home() / ".config/miaos/secrets.env").read_text().splitlines():
+            if "=" in ligne and not ligne.lstrip().startswith("#"):
+                k, v = ligne.split("=", 1)
+                s[k.strip()] = (shlex.split(v) or [""])[0]
+    except OSError:
+        pass
+    return s
+
+
+def ha(chemin, donnees=None):
+    s = secrets()
+    req = urllib.request.Request(
+        s.get("HA_URL", "http://{{SERVEUR_IP}}:8123").rstrip("/") + chemin,
+        data=None if donnees is None else json.dumps(donnees).encode(),
+        method="GET" if donnees is None else "POST",
+        headers={"Authorization": "Bearer " + s.get("HA_TOKEN", ""), "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return json.loads(r.read().decode() or "null")
+
+
+def simple(texte):
+    texte = unicodedata.normalize("NFKD", texte.lower())
+    return "".join(c for c in texte if not unicodedata.combining(c))
+
+
+class Runner(dbus.service.Object):
+    def __init__(self, bus):
+        super().__init__(dbus.service.BusName(SERVICE, bus), CHEMIN)
+        self.entites, self.lu_a, self.vu_a = [], 0.0, time.monotonic()
+        GLib.timeout_add_seconds(60, self.veille)
+
+    def veille(self):
+        if time.monotonic() - self.vu_a > INACTIF_MAX:
+            boucle.quit()
+        return True
+
+    def liste(self):
+        if time.monotonic() - self.lu_a > CACHE_DUREE:
+            try:
+                try:
+                    motifs = [re.compile(l.strip()) for l in EXCLUSIONS.read_text().splitlines()
+                              if l.strip() and not l.lstrip().startswith("#")]
+                except OSError:
+                    motifs = []
+                self.entites = [e for e in ha("/api/states")
+                                if e["entity_id"].split(".")[0] in DOMAINES
+                                and e["state"] not in ("unavailable", "unknown")
+                                and not any(m.search(e["entity_id"]) for m in motifs)]
+                self.lu_a = time.monotonic()
+            except Exception:
+                pass   # serveur injoignable : on garde l'ancienne liste
+        return self.entites
+
+    @dbus.service.method(IFACE, in_signature="s", out_signature="a(sssida{sv})")
+    def Match(self, requete):
+        self.vu_a = time.monotonic()
+        mots = simple(requete).replace("maison", " ").split()
+        if not mots:
+            return []
+        res = []
+        for e in self.liste():
+            nom = e["attributes"].get("friendly_name") or e["entity_id"]
+            domaine = e["entity_id"].split(".")[0]
+            libelle, icone, basculable = DOMAINES[domaine]
+            cible = simple(nom + " " + e["entity_id"] + " " + libelle)
+            if not all(m in cible for m in mots):
+                continue
+            etat = ETATS.get(e["state"], e["state"])
+            if basculable:
+                verbe = "Éteindre" if e["state"] in ("on", "open") else "Allumer"
+                if domaine == "cover":
+                    verbe = "Fermer" if e["state"] == "open" else "Ouvrir"
+                sous = f"{verbe} · {libelle} · {etat}"
+            else:
+                sous = f"Lancer · {libelle}"
+            pertinence = 0.9 if simple(nom).startswith(mots[0]) else 0.7
+            proprietes = {"subtext": sous, "category": "Maison MiaOS"}
+            if basculable and domaine != "cover":
+                proprietes["actions"] = dbus.Array(["allumer", "eteindre"], signature="s")
+            else:
+                proprietes["actions"] = dbus.Array([], signature="s")
+            res.append((e["entity_id"], nom, icone, 50, pertinence, proprietes))
+        res.sort(key=lambda r: -r[4])
+        return res[:8]
+
+    @dbus.service.method(IFACE, out_signature="a(sss)")
+    def Actions(self):
+        return [("allumer", "Allumer", "lightbulb-on"), ("eteindre", "Éteindre", "lightbulb-off")]
+
+    @dbus.service.method(IFACE, in_signature="ss")
+    def Run(self, entite, action):
+        self.vu_a = time.monotonic()
+        domaine = entite.split(".")[0]
+        service = {"allumer": "turn_on", "eteindre": "turn_off"}.get(action)
+        if not service:
+            service = "turn_on" if domaine in ("scene", "script") else "toggle"
+        try:
+            ha(f"/api/services/{domaine if domaine in ('scene', 'script') or action else 'homeassistant'}/{service}",
+               {"entity_id": entite})
+        except Exception:
+            pass
+        self.lu_a = 0   # état changé : relire la liste à la prochaine requête
+
+    @dbus.service.method(IFACE)
+    def Teardown(self):
+        pass
+
+
+DBusGMainLoop(set_as_default=True)
+Runner(dbus.SessionBus())
+boucle = GLib.MainLoop()
+boucle.run()

@@ -1,0 +1,10 @@
+[Unit]
+Description=MiaOS — sauvegarde quotidienne
+
+[Timer]
+OnCalendar=*-*-* 13:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

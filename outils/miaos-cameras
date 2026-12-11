@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""MiaOS — recommandation 6 (Claude, 20/11/2026) : les caméras de la maison en direct, dans une fenêtre.
+Toutes les caméras actives de Home Assistant, en mosaïque. Raccourci : Meta+Alt+C. Fonctionne aussi hors de la maison (Tailscale)."""
+import json, os, subprocess, urllib.request
+from pathlib import Path
+env = {}
+for l in (Path.home() / '.config/miaos/secrets.env').read_text().splitlines():
+    if '=' in l and not l.lstrip().startswith('#'):
+        k, v = l.split('=', 1); env[k.strip()] = v.strip().strip('"\'')
+HA = env.get('HA_URL', 'http://{{SERVEUR_IP}}:8123').rstrip('/')
+etats = json.loads(urllib.request.urlopen(urllib.request.Request(HA + '/api/states', headers={'Authorization': 'Bearer ' + env['HA_TOKEN']}), timeout=15).read())
+cams = [s for s in etats if s['entity_id'].startswith('camera.') and s['state'] != 'unavailable' and s['attributes'].get('access_token')]
+cases = ''.join(f'''<figure><img src="{HA}/api/camera_proxy_stream/{c['entity_id']}?token={c['attributes']['access_token']}">
+<figcaption>{c['attributes'].get('friendly_name', c['entity_id'])}</figcaption></figure>''' for c in cams) or '<p>Aucune caméra disponible.</p>'
+page = Path.home() / '.cache/miaos/cameras.html'; page.parent.mkdir(parents=True, exist_ok=True)
+page.write_text(f'''<!doctype html><meta charset="utf-8"><title>Caméras — MiaOS</title>
+<style>body{{margin:0;background:#010308;color:#DFF7FF;font:15px Inter,sans-serif;display:grid;gap:8px;padding:8px;
+grid-template-columns:repeat(auto-fit,minmax(480px,1fr))}}figure{{margin:0;background:#0B2A4A;border:1px solid #5CF2FF55;border-radius:14px;overflow:hidden}}
+img{{width:100%;display:block}}figcaption{{padding:6px 10px;color:#5CF2FF}}</style>{cases}''')
+os.chmod(page, 0o600)
+subprocess.Popen([str(Path.home() / '.local/bin/miaos-webapp'), 'cameras', page.as_uri()])

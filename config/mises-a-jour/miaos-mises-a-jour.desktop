@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Mises à jour
+GenericName=Mettre à jour MiaOS
+Comment=Installe les mises à jour du système (avec instantané Btrfs avant/après)
+Exec=miaos-mises-a-jour installe
+Terminal=true
+Icon=system-software-update
+Categories=System;

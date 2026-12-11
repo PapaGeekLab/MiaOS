@@ -1,0 +1,3 @@
+# MiaOS — réseaux Wi-Fi de la maison (un nom par ligne).
+# Sur ces réseaux, le serveur est joint directement en {{SERVEUR_IP}} ; ailleurs, via Tailscale.
+{{WIFI_MAISON}}

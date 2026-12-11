@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""MiaOS — verrouillage automatique (Claude, 30/11/2026).
+   Quand {{PRENOM}} quitte la maison ({{PERSONNE_HA}} passe de « home » à autre chose dans Home Assistant,
+   grâce à la localisation « Toujours » de l'iPhone), l'écran du Surface se verrouille.
+   - Une seule fois par départ (transition), jamais en boucle.
+   - Home Assistant injoignable, état « unknown » / « unavailable » : on ne fait rien.
+   miaos-verrou-iphone           → surveille (service miaos-verrou-iphone)
+   miaos-verrou-iphone etat      → affiche l'état lu, sans rien verrouiller
+   miaos-verrou-iphone test      → verrouille tout de suite (pour essayer)
+   Pause : systemctl --user stop miaos-verrou-iphone ; arrêt définitif : … disable --now …"""
+import json, subprocess, sys, time, urllib.request
+from pathlib import Path
+
+PERSONNE = '{{PERSONNE_HA}}'
+INTERVALLE = 60  # secondes
+IGNORES = {'unknown', 'unavailable', ''}
+
+env = {}
+for l in (Path.home() / '.config/miaos/secrets.env').read_text().splitlines():
+    if '=' in l and not l.lstrip().startswith('#'):
+        k, v = l.split('=', 1); env[k.strip()] = v.strip().strip('"\'')
+HA = env.get('HA_URL', 'http://{{SERVEUR_IP}}:8123').rstrip('/')
+H = {'Authorization': 'Bearer ' + env['HA_TOKEN']}
+
+
+def etat():
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(f'{HA}/api/states/{PERSONNE}', headers=H), timeout=15)
+        return json.loads(r.read()).get('state', '')
+    except Exception:
+        return ''
+
+
+def verrouiller():
+    subprocess.run(['dbus-send', '--session', '--dest=org.freedesktop.ScreenSaver', '--type=method_call',
+                    '/ScreenSaver', 'org.freedesktop.ScreenSaver.Lock'], check=False)
+
+
+if len(sys.argv) > 1 and sys.argv[1] == 'etat':
+    print(f'{PERSONNE} : {etat() or "illisible (Home Assistant injoignable ?)"}')
+    sys.exit(0)
+if len(sys.argv) > 1 and sys.argv[1] == 'test':
+    verrouiller(); sys.exit(0)
+
+precedent = None
+while True:
+    e = etat()
+    if e not in IGNORES:
+        if precedent == 'home' and e != 'home':
+            print(f'Départ détecté ({precedent} → {e}) : verrouillage', flush=True)
+            verrouiller()
+        precedent = e
+    time.sleep(INTERVALLE)

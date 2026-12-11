@@ -1,0 +1,7 @@
+[Unit]
+Description=MiaOS — mode alerte rouge (relevé Uptime Kuma)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/miaos-alerte-rouge
+Nice=10

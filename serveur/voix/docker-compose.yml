@@ -1,0 +1,25 @@
+# MiaOS — recommandation 11 : voix de MiaOS sur le serveur (Wyoming, pour Home Assistant).
+# Déployé par ~/miaos/install-voix.sh dans /DATA/AppData/miaos-voix/ sur le serveur.
+# Ports ouverts seulement en local : Home Assistant (réseau « host ») y accède par 127.0.0.1.
+name: miaos-voix
+services:
+  whisper:            # écoute : parole → texte (portugais)
+    image: rhasspy/wyoming-whisper:3.8.1
+    container_name: miaos-whisper
+    # amorce : vocabulaire de VOTRE maison (pièces, appareils) pour mieux reconnaître les noms — à adapter
+    command: >-
+      --model small-int8 --language pt --beam-size 5 --cpu-threads 6 --vad-filter
+      --initial-prompt "MiaOS, liga, desliga, acende, apaga, abre, fecha. Que horas são? Qual é a temperatura?
+      Sala, cozinha, quarto, escritório, garagem, varanda, televisão, aspirador."
+    volumes: [ "/DATA/AppData/miaos-voix/whisper:/data" ]
+    ports: [ "127.0.0.1:10300:10300" ]
+    restart: unless-stopped
+    mem_limit: 1500m
+  piper:              # voix : texte → parole (portugais du Portugal)
+    image: rhasspy/wyoming-piper:2.5.2
+    container_name: miaos-piper
+    command: --voice pt_PT-tugão-medium
+    volumes: [ "/DATA/AppData/miaos-voix/piper:/data" ]
+    ports: [ "127.0.0.1:10200:10200" ]
+    restart: unless-stopped
+    mem_limit: 500m

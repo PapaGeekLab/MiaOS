@@ -1,0 +1,8 @@
+[Unit]
+Description=MiaOS — vérification des mises à jour
+After=network-online.target graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/miaos-mises-a-jour verifie
+TimeoutStartSec=6h

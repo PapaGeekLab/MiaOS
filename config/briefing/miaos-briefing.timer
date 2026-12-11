@@ -1,0 +1,10 @@
+[Unit]
+Description=MiaOS — briefing 90 s après l'ouverture de session (1 fois par jour) et à 7 h 30
+
+[Timer]
+OnStartupSec=90s
+OnCalendar=*-*-* 07:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

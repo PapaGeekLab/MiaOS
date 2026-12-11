@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""MiaOS — « MiaOS docteur » (recommandation n°15) : bilan de santé du Surface.
+Résultat : ~/.local/share/miaos/docteur.json, lu par la carte « État du système » du bureau.
+Notification si un problème apparaît. Lancé chaque jour par le minuteur miaos-docteur ;
+à la main (menu « MiaOS docteur » ou `miaos-docteur`) il affiche le bilan complet.
+Aucun sudo : santé du SSD via UDisks2, instantanés via snapper (ALLOW_USERS).
+"""
+import json, os, re, subprocess, sys, time
+from pathlib import Path
+
+ICI = Path.home() / ".local/share/miaos"
+SORTIE = ICI / "docteur.json"
+OK, ATTENTION, PROBLEME = 0, 1, 2
+controles = []
+
+
+def note(nom, niveau, message):
+    controles.append({"nom": nom, "niveau": niveau, "message": message})
+
+
+def cmd(*args):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=60).stdout.strip()
+    except Exception:
+        return ""
+
+
+def age_jours(t):
+    return (time.time() - t) / 86400
+
+
+# ── SSD (UDisks2, sans root) ──
+try:
+    disques = re.findall(r"/org/freedesktop/UDisks2/drives/\S+", cmd("busctl", "--system", "tree", "--list", "org.freedesktop.UDisks2"))
+    nvme = next(d for d in disques if "nvme" in cmd("busctl", "--system", "introspect", "org.freedesktop.UDisks2", d).lower())
+    brut = cmd("gdbus", "call", "--system", "--dest", "org.freedesktop.UDisks2", "--object-path", nvme,
+               "--method", "org.freedesktop.UDisks2.NVMe.Controller.SmartGetAttributes", "{}")
+    val = lambda k: int(re.search(rf"'{k}': <(?:byte |uint\d+ )?(0x[0-9a-f]+|\d+)>", brut).group(1), 0)
+    usure, erreurs, reserve, seuil = val("percent_used"), val("media_errors"), val("avail_spare"), val("spare_thresh")
+    alerte = cmd("busctl", "--system", "get-property", "org.freedesktop.UDisks2", nvme,
+                 "org.freedesktop.UDisks2.NVMe.Controller", "SmartCriticalWarning")
+    if alerte not in ("as 0", "") or erreurs or reserve <= seuil:
+        note("SSD", PROBLEME, f"SSD en mauvaise santé (erreurs {erreurs}, réserve {reserve} %) : sauvegarder et remplacer")
+    elif usure >= 80:
+        note("SSD", ATTENTION, f"SSD usé à {usure} %")
+    else:
+        note("SSD", OK, f"SSD sain, usure {usure} %")
+except Exception:
+    note("SSD", ATTENTION, "santé du SSD illisible")
+
+# ── espace disque ──
+st = os.statvfs("/")
+libre = st.f_bavail / st.f_blocks * 100
+note("Disque", PROBLEME if libre < 5 else ATTENTION if libre < 15 else OK, f"{libre:.0f} % d'espace libre")
+
+# ── instantanés Btrfs ──
+dates = cmd("snapper", "--csvout", "-c", "root", "list", "--columns", "date").splitlines()[1:]
+dates = [d for d in dates if d.strip()]
+if not dates:
+    note("Instantanés", PROBLEME, "aucun instantané Btrfs du système")
+else:
+    dernier = time.mktime(time.strptime(dates[-1].strip(), "%Y-%m-%d %H:%M:%S"))
+    j = age_jours(dernier)
+    note("Instantanés", ATTENTION if j > 2 else OK,
+         f"dernier instantané il y a {j:.0f} jours" if j > 2 else f"{len(dates)} instantanés, dernier aujourd'hui" if j < 1 else f"{len(dates)} instantanés")
+
+# ── sauvegarde restic ──
+try:
+    statut, quand = (ICI / "sauvegarde.etat").read_text().split()
+    j = age_jours(time.mktime(time.strptime(quand[:19], "%Y-%m-%dT%H:%M:%S")))
+    if statut != "ok":
+        note("Sauvegarde", PROBLEME, "la dernière sauvegarde vers le serveur a échoué")
+    elif j > 3:
+        note("Sauvegarde", ATTENTION, f"pas de sauvegarde depuis {j:.0f} jours")
+    else:
+        note("Sauvegarde", OK, "sauvegarde du jour faite" if j < 1 else f"dernière sauvegarde il y a {j:.0f} j")
+except Exception:
+    note("Sauvegarde", ATTENTION, "aucune sauvegarde enregistrée")
+
+# ── dépôt miaos copié sur le serveur ──
+depot = Path.home() / "miaos"
+en_avance = cmd("git", "-C", str(depot), "rev-list", "--count", "serveur/master..master") or "0"
+modifs = cmd("git", "-C", str(depot), "status", "--porcelain")
+if en_avance not in ("0", ""):
+    note("Dépôt", ATTENTION, f"{en_avance} commit(s) pas encore copiés sur le serveur")
+else:
+    note("Dépôt", OK, "miaos copié sur le serveur" + (" (modifs non commitées)" if modifs else ""))
+
+# ── mises à jour (information seulement) ──
+try:
+    n = int((ICI / "mises-a-jour.etat").read_text().split()[0])
+    note("Mises à jour", OK, "système à jour" if n == 0 else f"{n} mise(s) à jour disponible(s)")
+except Exception:
+    note("Mises à jour", OK, "pas encore vérifiées")
+
+# ── services ──
+echecs = [l.split()[0] for l in (cmd("systemctl", "--failed", "--no-legend", "--plain") + "\n" +
+          cmd("systemctl", "--user", "--failed", "--no-legend", "--plain")).splitlines()
+          if l.strip() and "drkonqi-coredump-pickup" not in l]
+note("Services", ATTENTION if echecs else OK, ("en échec : " + ", ".join(echecs)) if echecs else "aucun service en échec")
+for svc, nom in ():
+    if cmd("systemctl", "--user", "is-active", svc) != "active":
+        note("Services", ATTENTION, f"{nom} inactives")
+
+# ── noyau Surface + plugin coins arrondis ──
+noyau = os.uname().release
+note("Noyau", OK if "surface" in noyau else PROBLEME, f"noyau {noyau}" if "surface" in noyau else "noyau non-Surface : tactile et stylet risquent de ne pas marcher")
+ver = Path.home() / ".config/miaos-kwin-coins.version"
+if ver.exists():
+    kwin = cmd("rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}", "kwin")
+    note("Coins arrondis", OK if kwin == ver.read_text().strip() else ATTENTION,
+         "plugin à jour" if kwin == ver.read_text().strip() else "KWin mis à jour : relancer ./install-coins-arrondis.sh")
+
+# ── mémoire au repos (dernière mesure) ──
+try:
+    m = re.search(r"utilisés (\d+) Mo", (ICI / "ram-repos.log").read_text().splitlines()[-1])
+    note("Mémoire", OK, f"{int(m.group(1)) / 1024:.1f} Go au repos (dernière mesure)".replace(".", ",", 1))
+except Exception:
+    pass
+
+# ── bilan ──
+niveau = max(c["niveau"] for c in controles)
+soucis = [c for c in controles if c["niveau"] > OK]
+soucis.sort(key=lambda c: -c["niveau"])
+resume = "Tout fonctionne correctement" if not soucis else soucis[0]["message"][0].upper() + soucis[0]["message"][1:]
+ancien = json.loads(SORTIE.read_text()) if SORTIE.exists() else {}
+ICI.mkdir(parents=True, exist_ok=True)
+SORTIE.write_text(json.dumps({"date": int(time.time()), "niveau": niveau, "resume": resume, "controles": controles},
+                             ensure_ascii=False, indent=1))
+
+if sys.stdout.isatty():
+    puce = {OK: "\033[32m✔\033[0m", ATTENTION: "\033[33m!\033[0m", PROBLEME: "\033[31m✘\033[0m"}
+    print("\033[1;36m◆ MiaOS DOCTEUR\033[0m —", time.strftime("%d/%m/%Y %H:%M"))
+    for c in controles:
+        print(f"  {puce[c['niveau']]} {c['nom']:<15} {c['message']}")
+    print("\n" + ("\033[32mTout fonctionne correctement.\033[0m" if not soucis else f"{len(soucis)} point(s) à regarder."))
+elif niveau > OK and (niveau > ancien.get("niveau", 0) or resume != ancien.get("resume")):
+    subprocess.run(["notify-send", "-a", "MiaOS docteur", "-u", "critical" if niveau == PROBLEME else "normal",
+                    "-i", "dialog-error" if niveau == PROBLEME else "dialog-warning", "MiaOS docteur", resume])

@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""MiaOS — recommandation 4 (Claude, 20/11/2026) : appeler un service Home Assistant depuis un raccourci.
+   miaos-ha <domaine.service> <entité> [« texte de la notification »]
+ex. miaos-ha switch.toggle switch.lumiere_bureau "Lumière du bureau" """
+import json, subprocess, sys, urllib.request
+from pathlib import Path
+env = {}
+for l in (Path.home() / '.config/miaos/secrets.env').read_text().splitlines():
+    if '=' in l and not l.lstrip().startswith('#'):
+        k, v = l.split('=', 1); env[k.strip()] = v.strip().strip('"\'')
+HA = env.get('HA_URL', 'http://{{SERVEUR_IP}}:8123').rstrip('/')
+service, entite = sys.argv[1], sys.argv[2]; texte = sys.argv[3] if len(sys.argv) > 3 else entite
+dom, act = service.split('.', 1)
+H = {'Authorization': 'Bearer ' + env['HA_TOKEN'], 'Content-Type': 'application/json'}
+try:
+    urllib.request.urlopen(urllib.request.Request(f'{HA}/api/services/{dom}/{act}', data=json.dumps({'entity_id': entite}).encode(), headers=H, method='POST'), timeout=15)
+    etat = json.loads(urllib.request.urlopen(urllib.request.Request(f'{HA}/api/states/{entite}', headers=H), timeout=15).read())['state']
+    msg = {'on': 'allumé', 'off': 'éteint', 'playing': 'en lecture', 'paused': 'en pause'}.get(etat, 'fait')
+    subprocess.run(['notify-send', '-a', 'MiaOS', '-i', 'miaos-maison', '-t', '2500', 'Maison', f'{texte} : {msg}'])
+except Exception as e:
+    subprocess.run(['notify-send', '-a', 'MiaOS', '-i', 'dialog-warning', 'Maison', f'{texte} : impossible ({e})'])

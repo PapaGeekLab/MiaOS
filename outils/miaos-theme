@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# MiaOS — sélecteur de thème (recommandation 18). Sans sudo.
+#   miaos-theme                 → fenêtre de choix (tactile)
+#   miaos-theme <variante>      → applique : cyan-hologramme, or-reacteur, bleu-vert-xp,
+#                                  violet-cosmique, rouge-alerte, argent-titane
+#   miaos-theme liste | courant
+#   miaos-theme --reapplique    → réapplique le thème voulu s'il n'est pas le cyan
+#                                  (appelé à la fin des install-*.sh qui réinstallent en cyan)
+#   miaos-theme --synchronise   → applique le thème voulu s'il diffère de celui affiché
+#                                  (appelé par le mode alerte rouge, recommandation 16)
+# Thème voulu = « rouge-alerte » tant que ~/.cache/miaos/alerte existe (mode alerte rouge),
+# sinon la couleur choisie (~/.config/miaos/theme). L'alerte ne remplace jamais la couleur choisie.
+# Change : couleurs, Kvantum, style Plasma, décoration des fenêtres, icônes MiaOS, logo,
+# bouton Démarrer, widgets, fond d'écran, écran de verrouillage. L'écran de démarrage (Plymouth)
+# et l'écran de connexion demandent sudo : ./install-identite.sh puis sudo system/install-identite-root.sh
+set -euo pipefail
+DEPOT="${MIAOS_DEPOT:-$HOME/miaos}"
+cd "$DEPOT"
+ETAT=~/.config/miaos/theme
+REF=cyan-hologramme
+ALERTE=~/.cache/miaos/alerte          # présent = mode alerte rouge actif
+AFFICHE=~/.cache/miaos/theme-affiche   # variante réellement appliquée
+courant() { cat "$ETAT" 2>/dev/null || echo $REF; }
+voulu() { [ -f "$ALERTE" ] && echo rouge-alerte || courant; }
+variantes() { python3 themes/palette.py liste | awk '{print $1}'; }
+
+discret=false   # true : pas d'enregistrement de la préférence ni de notification « thème appliqué »
+
+case "${1:-}" in
+  liste) python3 themes/palette.py liste; exit 0 ;;
+  courant) courant; exit 0 ;;
+  --reapplique) v=$(voulu); [ "$v" = $REF ] && { echo $REF > "$AFFICHE" 2>/dev/null || true; exit 0; }; discret=true; set -- "$v" ;;
+  --synchronise) v=$(voulu); [ "$v" = "$(cat "$AFFICHE" 2>/dev/null || echo $REF)" ] && exit 0; discret=true; set -- "$v" ;;
+  "")
+    choix=()
+    while read -r id nom; do choix+=("$id" "$nom" "$([ "$id" = "$(courant)" ] && echo on || echo off)"); done \
+      < <(python3 -c "import sys; sys.path.insert(0,'themes'); import palette as p; [print(k, v[3]) for k, v in p.PALETTES.items()]")
+    v=$(kdialog --title "Thème MiaOS" --geometry 520x420 --radiolist "Couleur de MiaOS :" "${choix[@]}") || exit 0
+    set -- "$v" ;;
+esac
+v="$1"
+variantes | grep -qx "$v" || { echo "Variante inconnue : $v"; variantes; exit 1; }
+mkdir -p ~/.cache/miaos "$(dirname "$ETAT")"
+if ! $discret; then
+  echo "$v" > "$ETAT"
+  if [ -f "$ALERTE" ]; then
+    notify-send -a MiaOS -i miaos "Couleur « $v » enregistrée" "Mode alerte rouge en cours : elle sera appliquée au retour à la normale."
+    echo "Mode alerte rouge actif : « $v » sera appliquée au retour à la normale."; exit 0
+  fi
+fi
+# un seul changement de thème à la fois (sélecteur, scripts d'installation, mode alerte)
+exec 9>~/.cache/miaos/theme.verrou; flock 9
+
+B=build/theme; rm -rf "$B"; mkdir -p "$B"
+recolore() { python3 themes/palette.py "$v" "$@"; }
+kw() { kwriteconfig6 --file "$1" --group "$2" --key "$3" "$4"; }
+echo "→ Thème $v"
+
+# Schéma de couleurs (passage par Breeze sombre pour forcer le rechargement du même nom)
+install -Dm644 themes/couleurs/MiaosHologramme.colors ~/.local/share/color-schemes/MiaosHologramme.colors
+recolore ~/.local/share/color-schemes/MiaosHologramme.colors
+plasma-apply-colorscheme BreezeDark >/dev/null 2>&1 || true
+plasma-apply-colorscheme MiaosHologramme >/dev/null 2>&1 || true
+
+# Kvantum, style Plasma, décoration Aurorae
+python3 themes/kvantum/genere-kvantum.py ~/.config/Kvantum >/dev/null
+recolore ~/.config/Kvantum/MiaosHologramme
+python3 themes/plasma/genere-plasma.py ~/.local/share/plasma/desktoptheme >/dev/null
+recolore ~/.local/share/plasma/desktoptheme/MiaosHologramme
+python3 themes/aurorae/genere-aurorae.py ~/.local/share/aurorae/themes >/dev/null
+recolore ~/.local/share/aurorae/themes/MiaosHologramme
+
+# Icônes des applis MiaOS + logo (icône « miaos », À propos)
+python3 themes/icones/genere-icones.py "$B/icones" >/dev/null
+recolore "$B/icones"
+for f in "$B"/icones/miaos-*.svg; do install -Dm644 "$f" ~/.local/share/icons/hicolor/scalable/apps/"$(basename "$f")"; done
+logo=assets/logo/miaos-logo-$v.svg
+install -Dm644 "$logo" ~/.local/share/icons/hicolor/scalable/apps/miaos.svg
+gtk-update-icon-cache -q ~/.local/share/icons/hicolor 2>/dev/null || true
+magick -background none -density 300 "$logo" -resize 256x256 ~/.local/share/miaos/logo.png 2>/dev/null || true
+
+# Widgets (copie recolorée du dépôt ; la configuration des widgets est conservée)
+for w in org.miaos.demarrer org.miaos.cartes org.miaos.maison org.miaos.recherche; do
+  cp -a widgets/$w "$B/$w"
+  [ $w = org.miaos.demarrer ] && install -Dm644 "$logo" "$B/$w/contents/images/logo.svg"
+  recolore "$B/$w"
+  kpackagetool6 -t Plasma/Applet -u "$B/$w" >/dev/null 2>&1 || kpackagetool6 -t Plasma/Applet -i "$B/$w" >/dev/null
+done
+# Fond animé de l'écran de verrouillage (copie utilisateur, prioritaire sur celle du système)
+w=org.miaos.accueil; cp -a widgets/$w "$B/$w"
+install -Dm644 assets/wallpaper/miaos-wallpaper-$v.png "$B/$w/contents/images/fond.png"
+install -Dm644 "$logo" "$B/$w/contents/images/logo.svg"
+recolore "$B/$w"
+kpackagetool6 -t Plasma/Wallpaper -u "$B/$w" >/dev/null 2>&1 || kpackagetool6 -t Plasma/Wallpaper -i "$B/$w" >/dev/null
+
+echo "$v" > "$AFFICHE"
+
+# Fond d'écran
+fond=~/.local/share/wallpapers/miaos/miaos-wallpaper-$v.png
+install -Dm644 assets/wallpaper/miaos-wallpaper-$v.png "$fond"
+plasma-apply-wallpaperimage "$fond" >/dev/null 2>&1 || true
+
+# Rechargement
+kw kdeglobals KDE widgetStyle kvantum
+rm -rf ~/.cache/ksvg-elements ~/.cache/plasma_theme_MiaosHologramme.kcache ~/.cache/plasma-svgelements*
+qdbus-qt6 org.kde.KWin /KWin reconfigure 2>/dev/null || true
+systemctl --user restart plasma-plasmashell
+nom=$(python3 -c "import sys; sys.path.insert(0,'themes'); import palette as p; print(p.PALETTES['$v'][3])")
+$discret || notify-send -a "MiaOS" -i miaos "Thème « $nom » appliqué" \
+  "Les applis déjà ouvertes prennent les nouvelles couleurs à leur prochain lancement."
+echo "Fini. Démarrage et connexion : ./install-identite.sh puis sudo system/install-identite-root.sh"

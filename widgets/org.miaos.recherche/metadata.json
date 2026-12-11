@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "MiaOS" }],
+        "Category": "Utilities",
+        "Description": "Barre « Rechercher dans MiaOS » : ouvre KRunner",
+        "Icon": "system-search",
+        "Id": "org.miaos.recherche",
+        "License": "GPL-3.0-or-later",
+        "Name": "Recherche MiaOS",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

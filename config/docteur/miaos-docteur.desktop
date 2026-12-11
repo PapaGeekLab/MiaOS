@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MiaOS docteur
+GenericName=Bilan de santé du système
+Comment=SSD, espace disque, instantanés, sauvegarde, services, noyau
+Exec=konsole --separate -p tabtitle="MiaOS docteur" -e sh -c "miaos-docteur; echo; read -p 'Entrée pour fermer… ' x"
+Icon=miaos
+Categories=System;

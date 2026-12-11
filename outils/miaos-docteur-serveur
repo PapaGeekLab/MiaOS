@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""MiaOS — recommandation 19 (Claude, 20/11/2026) : envoie le bilan du docteur au serveur (Uptime Kuma « Surface — santé »).
+Lancé après chaque passage du docteur (ExecStartPost). Problème (niveau 2) → moniteur rouge → alerte Discord.
+Rien à signaler ou simple avertissement → moniteur vert, le résumé est visible dans Kuma. Sans adresse : ne fait rien."""
+import json, os, urllib.parse, urllib.request
+from pathlib import Path
+env = {}
+f = Path.home() / '.config/miaos/secrets.env'
+if f.exists():
+    for l in f.read_text().splitlines():
+        if '=' in l and not l.lstrip().startswith('#'):
+            k, v = l.split('=', 1); env[k.strip()] = v.strip().strip('"\'')
+url = env.get('KUMA_PUSH_DOCTEUR')
+if not url: raise SystemExit(0)
+d = json.loads((Path.home() / '.local/share/miaos/docteur.json').read_text())
+statut = 'down' if d.get('niveau', 0) >= 2 else 'up'
+msg = d.get('resume') or 'Tout fonctionne correctement'
+try:
+    urllib.request.urlopen(f"{url}?status={statut}&msg={urllib.parse.quote(msg[:200])}&ping=", timeout=15)
+except Exception as e:
+    print('serveur injoignable :', e)   # hors ligne : Kuma verra l'absence de nouvelles

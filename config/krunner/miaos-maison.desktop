@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Maison MiaOS
+Comment=Lumières, prises et scènes Home Assistant
+Type=Service
+Icon=miaos
+X-KDE-PluginInfo-Name=miaos-maison
+X-KDE-PluginInfo-Version=1.0
+X-KDE-PluginInfo-EnabledByDefault=true
+X-Plasma-API=DBus
+X-Plasma-DBusRunner-Service=org.miaos.KRunnerMaison
+X-Plasma-DBusRunner-Path=/maison
+X-Plasma-Runner-Min-Letter-Count=3
+X-Plasma-Request-Actions-Once=true

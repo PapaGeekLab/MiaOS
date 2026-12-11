@@ -1,0 +1,11 @@
+# MiaOS — entités Home Assistant JAMAIS proposées par KRunner (une expression régulière par ligne,
+# testée sur l'identifiant). Sécurité : un Entrée par erreur ne doit rien couper d'important.
+# Installé dans ~/.config/miaos/krunner-maison-exclusions.txt par install-raccourcis.sh.
+^switch\.congelateur$
+^switch\.cuisiniere$
+^switch\.pc_
+^switch\.routeur_
+_desligar_automatico_ativado$
+^switch\..*_led$
+_autofoco$|_limpador$|_lampada_ir$
+^input_boolean\.maintenance_

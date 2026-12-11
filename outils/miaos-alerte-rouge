@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""MiaOS — mode alerte rouge (recommandation 16).
+
+Lancé chaque minute par miaos-alerte-rouge.timer. Lit la page de statut Uptime Kuma du serveur
+(la même que la carte « État du système ») :
+  - 2 relevés de suite avec un service en panne → mode alerte : tout MiaOS passe en « rouge-alerte »
+  - 2 relevés de suite tout en ligne            → retour à la couleur choisie
+  - Uptime Kuma injoignable (Surface hors de la maison, Wi-Fi coupé) → rien ne change
+Le changement de couleur est fait par « miaos-theme --synchronise » ; la couleur choisie n'est
+jamais modifiée.
+
+Usage : miaos-alerte-rouge              relevé normal (minuteur)
+        miaos-alerte-rouge etat         affiche l'état
+        miaos-alerte-rouge test         simule une panne (alerte immédiate)
+        miaos-alerte-rouge fin          termine l'alerte immédiatement
+        miaos-alerte-rouge off | on     désactive / réactive le mode alerte rouge
+"""
+import json, os, subprocess, sys, urllib.request
+from pathlib import Path
+
+KUMA = "http://{{SERVEUR_IP}}:3001/api/status-page/"
+PAGE = "default"
+SEUIL = 2                                     # relevés consécutifs avant de changer
+CACHE = Path.home() / ".cache/miaos"
+ALERTE = CACHE / "alerte"                     # présent = alerte en cours (contient les services en panne)
+COMPTEURS = CACHE / "alerte-rouge.json"
+DESACTIVE = Path.home() / ".config/miaos/alerte-rouge-desactivee"
+THEME = str(Path.home() / ".local/bin/miaos-theme")
+
+
+def lire(url):
+    with urllib.request.urlopen(url, timeout=8) as r:
+        return json.load(r)
+
+
+def services_en_panne():
+    """Liste des services en panne, ou None si Uptime Kuma est injoignable."""
+    try:
+        page = lire(KUMA + PAGE)
+        hb = lire(KUMA + "heartbeat/" + PAGE)
+    except Exception:
+        return None
+    noms = {str(m["id"]): m["name"] for g in page.get("publicGroupList", []) for m in g.get("monitorList", [])}
+    # statut 0 = en panne ; 1 = en ligne ; 2 = en attente ; 3 = maintenance (pas une alerte)
+    return sorted(noms.get(i, "sonde " + i) for i, l in hb.get("heartbeatList", {}).items() if l and l[-1]["status"] == 0)
+
+
+def notifie(titre, texte, urgence="normal"):
+    subprocess.run(["notify-send", "-a", "MiaOS", "-i", "miaos", "-u", urgence, titre, texte], check=False)
+
+
+def synchronise():
+    subprocess.run([THEME, "--synchronise"], check=False, stdout=subprocess.DEVNULL)
+
+
+def entre_en_alerte(panne):
+    ALERTE.write_text("\n".join(panne) + "\n")
+    notifie("Mode alerte rouge", "En panne : " + ", ".join(panne), "critical")
+    synchronise()
+
+
+def sort_d_alerte(message="Tous les services du serveur sont en ligne."):
+    ALERTE.unlink(missing_ok=True)
+    notifie("Retour à la normale", message)
+    synchronise()
+
+
+def main():
+    CACHE.mkdir(parents=True, exist_ok=True)
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "etat":
+        alerte = ", ".join(l for l in ALERTE.read_text().splitlines() if l) if ALERTE.exists() else ""
+        print("Mode alerte rouge", "désactivé" if DESACTIVE.exists() else "activé", "·",
+              "ALERTE en cours : " + alerte if alerte else "pas d'alerte")
+        return
+    if cmd == "test":
+        entre_en_alerte(["test manuel (miaos-alerte-rouge fin pour terminer)"]); return
+    if cmd == "fin":
+        sort_d_alerte("Alerte terminée manuellement."); return
+    if cmd == "off":
+        DESACTIVE.parent.mkdir(parents=True, exist_ok=True); DESACTIVE.touch()
+        if ALERTE.exists():
+            sort_d_alerte("Mode alerte rouge désactivé.")
+        print("Mode alerte rouge désactivé."); return
+    if cmd == "on":
+        DESACTIVE.unlink(missing_ok=True); print("Mode alerte rouge activé."); return
+    if DESACTIVE.exists():
+        return
+
+    panne = services_en_panne()
+    if panne is None:
+        return                                  # serveur injoignable : on ne conclut rien
+    try:
+        c = json.loads(COMPTEURS.read_text())
+    except Exception:
+        c = {"panne": 0, "ok": 0}
+    c = {"panne": c["panne"] + 1, "ok": 0} if panne else {"panne": 0, "ok": c["ok"] + 1}
+    COMPTEURS.write_text(json.dumps(c))
+
+    if panne and c["panne"] >= SEUIL:
+        if not ALERTE.exists():
+            entre_en_alerte(panne)
+        elif ALERTE.read_text().split() != "\n".join(panne).split():
+            ALERTE.write_text("\n".join(panne) + "\n")   # liste mise à jour, couleur inchangée
+    elif not panne and c["ok"] >= SEUIL and ALERTE.exists():
+        sort_d_alerte()
+    else:
+        synchronise()   # rattrape un thème affiché qui ne correspond pas (ex. session redémarrée)
+
+
+if __name__ == "__main__":
+    main()

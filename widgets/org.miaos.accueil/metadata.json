@@ -1,0 +1,13 @@
+{
+    "KPackageStructure": "Plasma/Wallpaper",
+    "KPlugin": {
+        "Authors": [{ "Name": "MiaOS" }],
+        "Description": "Fond animé de l'écran de connexion MiaOS : salutation, heure, anneaux HUD",
+        "Icon": "miaos",
+        "Id": "org.miaos.accueil",
+        "License": "GPL-3.0-or-later",
+        "Name": "Accueil MiaOS",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

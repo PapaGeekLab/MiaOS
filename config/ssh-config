@@ -1,0 +1,9 @@
+# MiaOS — serveur personnel
+Host serveur miaos MiaOS
+    HostName {{SERVEUR_IP}}
+    User {{UTILISATEUR}}
+    IdentityFile ~/.ssh/id_ed25519
+    ServerAliveInterval 30
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%r@%h:%p
+    ControlPersist 5m

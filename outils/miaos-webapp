@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# MiaOS — ouvre une page web comme une appli : fenêtre Firefox à part (profil dédié),
+# sans onglets ni barre d'adresse, avec sa propre icône dans la barre des tâches.
+# Usage : miaos-webapp <nom> <url>      (ex. miaos-webapp maison http://{{SERVEUR_IP}}:8123)
+set -euo pipefail
+nom="${1:?Usage : $0 <nom> <url>}"; url="${2:?url manquante}"
+profil="$HOME/.local/share/miaos/webapps/$nom"
+install -d "$profil/chrome"
+cat > "$profil/user.js" <<'JS'
+user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("browser.tabs.inTitlebar", 0);
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("browser.tabs.warnOnClose", false);
+JS
+cat > "$profil/chrome/userChrome.css" <<'CSS'
+#TabsToolbar, #nav-bar, #PersonalToolbar, #titlebar, #sidebar-box { visibility: collapse !important; }
+CSS
+exec firefox --profile "$profil" --name "miaos-$nom" --new-window "$url"

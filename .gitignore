@@ -1,0 +1,9 @@
+# Secrets — jamais dans git (stockés dans ~/.config/miaos/secrets.env, chmod 600)
+secrets.env
+*.env
+.config/miaos/secrets.env
+build/
+widgets/org.miaos.demarrer/contents/images/logo.svg
+widgets/org.miaos.accueil/contents/images/
+# (les images du fond de connexion sont maintenant préparées dans build/accueil)
+__pycache__/

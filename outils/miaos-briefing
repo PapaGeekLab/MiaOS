@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""MiaOS — briefing (recommandation n°14).
+À la première ouverture de session du jour : « Bom dia {{PRENOM}} » + météo, maison, serveur, nuit, santé.
+  miaos-briefing          → une fois par jour (ne fait rien si déjà affiché aujourd'hui)
+  miaos-briefing --force  → tout de suite (entrée de menu « Briefing MiaOS »)
+  miaos-briefing --texte  → affiche le texte dans le terminal, sans notification
+Réglages : ~/.config/miaos/briefing.conf (nom, ville, capteurs).
+"""
+import configparser, json, shlex, subprocess, sys, time, urllib.parse, urllib.request
+from pathlib import Path
+
+ICI = Path.home() / ".local/share/miaos"
+conf = configparser.ConfigParser()
+conf.read(Path.home() / ".config/miaos/briefing.conf")
+C = lambda k, d: conf.get("briefing", k, fallback=d)
+NOM, VILLE = C("nom", "{{PRENOM}}"), C("ville", "{{VILLE}}")
+INTERIEUR, EXTERIEUR = C("capteur_interieur", "sensor.salon_temperature"), C("capteur_exterieur", "sensor.exterieur_temperature")
+VIGILANCE = [e.strip() for e in C("vigilance", "switch.cuisiniere").split(",") if e.strip()]   # appareils à signaler s'ils sont allumés
+SERVEUR = "http://{{SERVEUR_IP}}"
+
+marqueur = ICI / "briefing.jour"
+aujourdhui = time.strftime("%Y-%m-%d")
+if "--force" not in sys.argv and "--texte" not in sys.argv:
+    if marqueur.exists() and marqueur.read_text().strip() == aujourdhui:
+        sys.exit(0)
+
+
+def get(url, entetes=None, donnees=None):
+    req = urllib.request.Request(url, data=None if donnees is None else json.dumps(donnees).encode(),
+                                 headers={"User-Agent": "miaos", "Content-Type": "application/json", **(entetes or {})})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        return json.loads(r.read().decode())
+
+
+def secrets():
+    s = {}
+    try:
+        for l in (Path.home() / ".config/miaos/secrets.env").read_text().splitlines():
+            if "=" in l and not l.lstrip().startswith("#"):
+                k, v = l.split("=", 1)
+                s[k.strip()] = (shlex.split(v) or [""])[0]
+    except OSError:
+        pass
+    return s
+
+
+h = int(time.strftime("%H"))
+salut = "Bom dia" if 5 <= h < 12 else "Boa tarde" if 12 <= h < 19 else "Boa noite"
+lignes = []
+
+# ── météo (Open-Meteo, sans clé) ──
+try:
+    g = get("https://geocoding-api.open-meteo.com/v1/search?count=1&language=fr&name=" + urllib.parse.quote(VILLE))["results"][0]
+    m = get(f"https://api.open-meteo.com/v1/forecast?timezone=auto&latitude={g['latitude']}&longitude={g['longitude']}"
+            "&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=1")
+    codes = {(0,): "ciel dégagé", (1, 2): "peu nuageux", (3,): "couvert", (45, 48): "brouillard",
+             (51, 53, 55, 56, 57): "bruine", (61, 63, 65, 66, 67, 80, 81, 82): "pluie", (71, 73, 75, 77, 85, 86): "neige",
+             (95, 96, 99): "orage"}
+    ciel = next((v for k, v in codes.items() if m["current"]["weather_code"] in k), "")
+    pluie = m["daily"]["precipitation_probability_max"][0]
+    lignes.append(f"🌤 {g['name']} : {m['current']['temperature_2m']:.0f} °C, {ciel} · "
+                  f"{m['daily']['temperature_2m_min'][0]:.0f}–{m['daily']['temperature_2m_max'][0]:.0f} °C"
+                  + (f" · pluie {pluie} %" if pluie and pluie >= 30 else ""))
+except Exception:
+    lignes.append("🌤 Météo indisponible")
+
+# ── maison (Home Assistant) ──
+s = secrets()
+if s.get("HA_TOKEN"):
+    try:
+        ids = [INTERIEUR, EXTERIEUR] + VIGILANCE
+        modele = ("{% set ids = " + json.dumps(ids) + " %}{ {% for e in ids %}{{e|tojson}}: "
+                  "[{{states(e)|tojson}}, {{(state_attr(e,'friendly_name') or e)|tojson}}]{{ ',' if not loop.last }}{% endfor %} }")
+        req = urllib.request.Request(s.get("HA_URL", SERVEUR + ":8123").rstrip("/") + "/api/template",
+                                     data=json.dumps({"template": modele}).encode(),
+                                     headers={"Authorization": "Bearer " + s["HA_TOKEN"], "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            e = json.loads(r.read().decode())
+        t = lambda k: e[k][0].replace(".", ",") if e.get(k, ["unknown"])[0] not in ("unknown", "unavailable") else "?"
+        lignes.append(f"🏠 Maison : {t(INTERIEUR)} °C dedans, {t(EXTERIEUR)} °C dehors")
+        for v in VIGILANCE:
+            if e.get(v, [""])[0] == "on":
+                lignes.append(f"⚠️ {e[v][1].strip()} est allumé")
+    except Exception:
+        lignes.append("🏠 Home Assistant injoignable")
+
+# ── serveur (Uptime Kuma) + alertes de la nuit ──
+try:
+    hb = get(SERVEUR + ":3001/api/status-page/heartbeat/default")["heartbeatList"]
+    page = get(SERVEUR + ":3001/api/status-page/default")
+    noms = {m["id"]: m["name"] for g in page["publicGroupList"] for m in g["monitorList"]}
+    total = [i for i, l in hb.items() if l]
+    panne = [noms.get(int(i), i) for i in total if hb[i][-1]["status"] != 1]
+    lignes.append("🖥 Serveur : " + (f"{len(total)}/{len(total)} services en ligne" if not panne
+                                     else f"en panne → {', '.join(map(str, panne))}"))
+except Exception:
+    lignes.append("🖥 Serveur : Uptime Kuma injoignable")
+try:
+    brut = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "serveur",
+                           "tail -n 200 ~/miaos-notify/surface.jsonl 2>/dev/null"], capture_output=True, text=True, timeout=15).stdout
+    nuit = [json.loads(l) for l in brut.splitlines() if l.strip()]
+    nuit = [a for a in nuit if a.get("source") == "serveur" and a.get("t", 0) > time.time() - 12 * 3600 and not a["titre"].startswith("✅ Test")]
+    if nuit:
+        lignes.append(f"🔔 {len(nuit)} alerte(s) serveur ces 12 h, dernière : {nuit[-1]['titre']}")
+except Exception:
+    pass
+
+# ── médias : à reprendre + nouveautés Jellyfin (miaos-medias, lecture seule) ──
+try:
+    subprocess.run([str(Path.home() / ".local/bin/miaos-medias"), "carte"], capture_output=True, timeout=20)
+    m = json.loads((ICI / "medias/carte.json").read_text())
+    if m["reprendre"]:
+        r = m["reprendre"][0]
+        lignes.append(f"▶️ À reprendre : {r['titre']}" + (f" ({r['pourcent']} %)" if r["pourcent"] else ""))
+    hier = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 24 * 3600))   # Jellyfin date en UTC
+    frais = [n["titre"] for n in m["nouveautes"] if n["ajoute"] >= hier]
+    if frais:
+        lignes.append("🎬 Nouveau depuis hier : " + ", ".join(frais[:4]))
+except Exception:
+    pass
+
+# ── santé du Surface (MiaOS docteur) + mises à jour ──
+try:
+    d = json.loads((ICI / "docteur.json").read_text())
+    lignes.append(("✅ " if d["niveau"] == 0 else "⚠️ ") + "Surface : " + d["resume"][0].lower() + d["resume"][1:])
+except Exception:
+    pass
+try:
+    n = int((ICI / "mises-a-jour.etat").read_text().split()[0])
+    if n:
+        lignes.append(f"⬆️ {n} mise(s) à jour prête(s) (Meta+U)")
+except Exception:
+    pass
+
+titre = f"{salut} {NOM}"
+corps = "\n".join(lignes)
+if "--texte" in sys.argv:
+    print(f"◆ {titre} — MiaOS ONLINE · PRONTO\n{corps}")
+else:
+    subprocess.run(["notify-send", "-a", "MiaOS", "-i", "miaos", "-t", "45000", titre, corps])
+    ICI.mkdir(parents=True, exist_ok=True)
+    marqueur.write_text(aujourdhui + "\n")

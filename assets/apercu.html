@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiaOS — Aperçu</title>
+<style>
+  :root { --bg:#030812; --card:rgba(255,255,255,.04); --line:rgba(120,220,255,.18); --text:#dff7ff; --muted:#7fa6b8; --accent:#5CF2FF; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:"Segoe UI", system-ui, sans-serif; padding:32px 16px 64px; }
+  .wrap { max-width:1200px; margin:0 auto; }
+  h1 { font-weight:300; letter-spacing:.35em; margin:0 0 4px; color:var(--accent); }
+  h2 { font-weight:400; letter-spacing:.15em; text-transform:uppercase; font-size:15px; color:var(--muted); margin:48px 0 16px; }
+  p.lead { color:var(--muted); margin:0; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:16px; }
+  .tile { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; text-align:center; cursor:pointer; transition:.2s; }
+  .tile:hover, .tile.sel { border-color:var(--accent); box-shadow:0 0 24px rgba(92,242,255,.25); }
+  .tile img { width:100%; aspect-ratio:1; }
+  .tile b { display:block; margin-top:8px; font-weight:500; }
+  .tile span { font-size:12px; color:var(--muted); }
+  .wgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:16px; }
+  .wgrid .tile img { aspect-ratio:3/2; border-radius:10px; object-fit:cover; }
+  /* écran de connexion */
+  .login { position:relative; aspect-ratio:3/2; border-radius:18px; overflow:hidden; border:1px solid var(--line); background:center/cover no-repeat; }
+  .login .shade { position:absolute; inset:0; background:radial-gradient(ellipse at center, rgba(0,0,0,.15), rgba(0,0,0,.6)); }
+  .login .clock { position:absolute; top:6%; right:5%; text-align:right; font-weight:200; }
+  .login .clock .t { font-size:clamp(28px,6vw,72px); line-height:1; }
+  .login .clock .d { color:var(--muted); font-size:clamp(11px,1.4vw,16px); }
+  .card { position:absolute; left:50%; top:52%; transform:translate(-50%,-50%); width:min(78%,420px); padding:clamp(16px,3vw,32px);
+          background:rgba(8,20,36,.45); backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px);
+          border:1px solid rgba(160,230,255,.25); border-radius:22px; text-align:center; }
+  .card img { width:clamp(56px,9vw,96px); }
+  .card .hello { font-size:clamp(22px,3.6vw,40px); font-weight:300; margin:8px 0 2px; }
+  .card .sub { color:var(--muted); font-size:clamp(11px,1.3vw,14px); letter-spacing:.12em; }
+  .card .pw { margin-top:18px; display:flex; gap:8px; }
+  .card .pw div { flex:1; height:clamp(32px,4vw,44px); border-radius:12px; background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.15); }
+  .card .pw button { width:clamp(32px,4vw,44px); border-radius:12px; border:0; background:var(--accent); color:#00121a; font-size:18px; }
+  .note { color:var(--muted); font-size:13px; margin-top:10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>MiaOS</h1>
+  <p class="lead">Clique sur un logo ou un fond d'écran : l'écran de connexion se met à jour.</p>
+
+  <h2>Écran de connexion</h2>
+  <div class="login" id="login">
+    <div class="shade"></div>
+    <div class="clock"><div class="t" id="t">08:30</div><div class="d" id="d"></div></div>
+    <div class="card">
+      <img id="llogo" src="logo/miaos-logo-cyan-hologramme.svg" alt="">
+      <div class="hello" id="hello">Bom dia Ana</div>
+      <div class="sub">MiaOS ONLINE · PRONTO</div>
+      <div class="pw"><div></div><button>→</button></div>
+    </div>
+  </div>
+  <p class="note">Le message s'adapte à l'heure : « Bom dia » le matin, « Boa tarde » l'après-midi, « Boa noite » le soir.</p>
+
+  <h2>Logos — 6 couleurs</h2>
+  <div class="grid" id="logos"></div>
+
+  <h2>Fonds d'écran — assortis à chaque logo</h2>
+  <div class="wgrid" id="walls"></div>
+</div>
+<script>
+  const V = [
+    ['cyan-hologramme','Cyan hologramme','Le classique MiaOS'],
+    ['or-reacteur','Or réacteur','Or et rouge, armure'],
+    ['bleu-vert-xp','Bleu-vert XP','Clin d’œil à XP'],
+    ['violet-cosmique','Violet cosmique','Espace profond'],
+    ['rouge-alerte','Rouge alerte','Mode combat'],
+    ['argent-titane','Argent titane','Sobre et métal'],
+  ];
+  const login = document.getElementById('login'), llogo = document.getElementById('llogo');
+  function pick(k){
+    llogo.src = `logo/miaos-logo-${k}.svg`;
+    login.style.backgroundImage = `url(wallpaper/miaos-wallpaper-${k}.png)`;
+    document.querySelectorAll('.tile').forEach(t => t.classList.toggle('sel', t.dataset.k === k));
+  }
+  const tile = (k,n,s,img) => `<div class="tile" data-k="${k}" onclick="pick('${k}')"><img src="${img}" alt=""><b>${n}</b><span>${s}</span></div>`;
+  document.getElementById('logos').innerHTML = V.map(([k,n,s]) => tile(k,n,s,`logo/miaos-logo-${k}.svg`)).join('');
+  document.getElementById('walls').innerHTML = V.map(([k,n,s]) => tile(k,n,s,`wallpaper/miaos-wallpaper-${k}.png`)).join('');
+  const now = new Date(), h = now.getHours();
+  document.getElementById('hello').textContent = (h < 12 ? 'Bom dia' : h < 19 ? 'Boa tarde' : 'Boa noite') + ' Ana';
+  document.getElementById('t').textContent = now.toLocaleTimeString('pt-PT',{hour:'2-digit',minute:'2-digit'});
+  document.getElementById('d').textContent = now.toLocaleDateString('pt-PT',{weekday:'long',day:'numeric',month:'long'});
+  pick('cyan-hologramme');
+</script>
+</body>
+</html>

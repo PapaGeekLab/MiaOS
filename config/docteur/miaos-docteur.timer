@@ -1,0 +1,9 @@
+[Unit]
+Description=MiaOS — bilan de santé 10 min après l'ouverture de session puis toutes les 6 h
+
+[Timer]
+OnStartupSec=10min
+OnUnitActiveSec=6h
+
+[Install]
+WantedBy=timers.target

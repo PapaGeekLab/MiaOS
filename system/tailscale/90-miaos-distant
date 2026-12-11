@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# MiaOS — NetworkManager : hors de la maison, {{SERVEUR_IP}} → serveur via Tailscale.
+# Appelé par NetworkManager à chaque changement de réseau (et par install-tailscale-root.sh).
+LOCAL={{SERVEUR_IP}}
+DISTANT={{SERVEUR_TAILSCALE}}
+maison=$(grep -v '^#' /etc/miaos/reseau-maison 2>/dev/null | sed '/^$/d')
+
+a_la_maison() {
+  local ssid
+  while read -r ssid; do
+    [ -n "$ssid" ] && grep -qxF "$ssid" <<<"$maison" && return 0
+  done < <(nmcli -t -f NAME,TYPE con show --active | awk -F: '$2=="802-11-wireless"{print $1}')
+  return 1
+}
+
+case "${2:-check}" in up|down|connectivity-change|dhcp4-change|check) ;; *) exit 0 ;; esac
+nft delete table ip miaos_distant 2>/dev/null
+if ! a_la_maison; then
+  nft -f - <<NFT
+table ip miaos_distant {
+  chain sortie {
+    type nat hook output priority -100; policy accept;
+    ip daddr $LOCAL dnat to $DISTANT
+  }
+}
+NFT
+  logger -t miaos-distant "hors de la maison : $LOCAL → $DISTANT (Tailscale)"
+else
+  logger -t miaos-distant "à la maison : accès direct à $LOCAL"
+fi

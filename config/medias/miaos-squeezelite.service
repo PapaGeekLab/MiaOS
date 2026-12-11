@@ -1,0 +1,15 @@
+[Unit]
+Description=MiaOS — le Surface comme enceinte de Music Assistant (squeezelite)
+After=pipewire-pulse.service network-online.target
+PartOf=graphical-session.target
+
+[Service]
+# -n nom affiché dans Music Assistant ; -s serveur (port slimproto 3483) ;
+# -o default : sortie ALSA « default » = PipeWire ; -C 5 : libère la carte son après 5 s de silence
+# -m adresse fixe : Music Assistant reconnaît toujours la même enceinte (sinon nouvelle à chaque démarrage)
+ExecStart=/usr/bin/squeezelite -n "Surface MiaOS" -s {{SERVEUR_IP}} -o default -C 5 -m 02:4a:41:52:56:53
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=graphical-session.target

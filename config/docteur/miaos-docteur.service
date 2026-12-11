@@ -1,0 +1,7 @@
+[Unit]
+Description=MiaOS — bilan de santé (MiaOS docteur)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/miaos-docteur
+Nice=10

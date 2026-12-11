@@ -1,0 +1,9 @@
+[Unit]
+Description=MiaOS — sauvegarde de /home vers le serveur de la maison
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/miaos-sauvegarde
+Nice=10
+IOSchedulingClass=idle

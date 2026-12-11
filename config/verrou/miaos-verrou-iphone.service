@@ -1,0 +1,12 @@
+[Unit]
+Description=MiaOS — verrouillage automatique quand {{PRENOM}} quitte la maison
+After=network-online.target graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/miaos-verrou-iphone
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=graphical-session.target

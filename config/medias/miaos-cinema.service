@@ -1,0 +1,12 @@
+[Unit]
+Description=MiaOS — mode cinéma (Ne pas déranger pendant une vidéo)
+After=plasma-plasmashell.service
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/miaos-cinema
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target

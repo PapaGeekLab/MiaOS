@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# MiaOS — mises à jour encadrées (recommandation n°4).
+# Usage : miaos-mises-a-jour verifie   → compte les mises à jour, notifie avec un bouton « Installer »
+#         miaos-mises-a-jour installe  → installe (sudo dnf upgrade) dans Konsole ; snapper prend
+#                                         automatiquement un instantané avant/après (greffon actions)
+set -uo pipefail
+etat="$HOME/.local/share/miaos/mises-a-jour.etat"; mkdir -p "$(dirname "$etat")"
+moi="$(readlink -f "$0")"
+
+case "${1:-verifie}" in
+  verifie)
+    liste=$(dnf -q check-update --refresh 2>/dev/null | awk 'NF==3 && $1 ~ /\./ {print $1}')
+    n=$(printf '%s' "$liste" | grep -c . || true)
+    noyau=$(printf '%s\n' "$liste" | grep -c '^kernel' || true)
+    echo "$n $(date -Iseconds)" > "$etat"
+    [ "$n" -gt 0 ] || exit 0
+    corps="$n paquet(s) prêt(s)."
+    [ "$noyau" -gt 0 ] && corps="$corps Nouveau noyau : un redémarrage sera nécessaire."
+    corps="$corps Un instantané Btrfs sera pris avant l'installation."
+    choix=$(notify-send -a "MiaOS" -i system-software-update -u normal \
+              -A installer="Installer maintenant" -A plus-tard="Plus tard" \
+              "Mises à jour disponibles" "$corps")
+    [ "$choix" = installer ] && exec konsole --separate -p tabtitle="Mises à jour MiaOS" -e "$moi" installe
+    ;;
+  installe)
+    printf '\e[1;36m◆ MiaOS — mises à jour du système\e[0m\n'
+    printf 'Un instantané Btrfs « avant » puis « après » est pris automatiquement.\n\n'
+    if sudo dnf upgrade --refresh -y; then
+      echo "0 $(date -Iseconds)" > "$etat"
+      printf '\n\e[1;32m✔ Système à jour.\e[0m\n'
+      if ! dnf5 needs-restarting -r >/dev/null 2>&1; then
+        printf '\e[1;33m↻ Un redémarrage est conseillé (noyau ou bibliothèques de base mis à jour).\e[0m\n'
+        read -rp "Redémarrer maintenant ? [o/N] " r
+        [[ "$r" =~ ^[oO] ]] && systemctl reboot
+      fi
+    else
+      printf '\n\e[1;31m✘ La mise à jour a échoué.\e[0m Le système est inchangé ou restaurable\n'
+      printf '  depuis Btrfs Assistant (instantané « pre » le plus récent).\n'
+    fi
+    read -rp "Entrée pour fermer… " _
+    ;;
+  *) echo "Usage : $0 [verifie|installe]"; exit 2 ;;
+esac

@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "MiaOS" }],
+        "Category": "System Information",
+        "Description": "Carte en verre Home Assistant : températures des pièces et prises à basculer",
+        "Icon": "miaos-maison",
+        "Id": "org.miaos.maison",
+        "License": "GPL-3.0-or-later",
+        "Name": "Maison MiaOS",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

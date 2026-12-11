@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""MiaOS — mode cinéma : « Ne pas déranger » tant qu'une vidéo est en lecture.
+
+Surveille les lecteurs MPRIS (Jellyfin Desktop, Haruna/Vidéos, applis web Jellyfin…) ;
+dès qu'un lecteur vidéo est en « Playing », les notifications Plasma sont suspendues
+(org.freedesktop.Notifications.Inhibit) ; elles reviennent à la pause ou à l'arrêt.
+Aucune action sur la maison (lumières exclues à la demande de l'utilisateur).
+Service utilisateur : miaos-cinema.service — coût RAM ≈ 30 Mo, réveil toutes les 5 s.
+"""
+import dbus
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+VIDEO = ("jellyfin", "haruna", "mpv", "vlc", "celluloid", "totem", "showtime", "dragon")
+INTERVALLE = 5
+
+DBusGMainLoop(set_as_default=True)
+bus = dbus.SessionBus()
+cookie = None
+
+
+def video_en_lecture():
+    for nom in bus.list_names():
+        if not nom.startswith("org.mpris.MediaPlayer2."):
+            continue
+        try:
+            obj = bus.get_object(nom, "/org/mpris/MediaPlayer2")
+            props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+            ident = " ".join((nom, _get(props, "Identity"), _get(props, "DesktopEntry"))).lower()
+            if any(v in ident for v in VIDEO) and \
+                    str(props.Get("org.mpris.MediaPlayer2.Player", "PlaybackStatus")) == "Playing":
+                return True
+        except dbus.DBusException:
+            continue
+    return False
+
+
+def _get(props, p):
+    try:
+        return str(props.Get("org.mpris.MediaPlayer2", p))
+    except dbus.DBusException:
+        return ""
+
+
+def verifie():
+    global cookie
+    try:
+        notif = dbus.Interface(bus.get_object("org.freedesktop.Notifications", "/org/freedesktop/Notifications"),
+                               "org.freedesktop.Notifications")
+        lecture = video_en_lecture()
+        if lecture and cookie is None:
+            cookie = notif.Inhibit("miaos-cinema", "Mode cinéma : vidéo en cours", {})
+        elif not lecture and cookie is not None:
+            notif.UnInhibit(cookie)
+            cookie = None
+    except dbus.DBusException:
+        cookie = None   # plasmashell redémarré : l'inhibition est tombée avec lui
+    return True
+
+
+GLib.timeout_add_seconds(INTERVALLE, verifie)
+GLib.MainLoop().run()

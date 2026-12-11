@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# MiaOS — sauvegarde chiffrée de /home/<utilisateur> vers le serveur de la maison (restic en SFTP).
+# Usage : miaos-sauvegarde            → sauvegarde + nettoyage selon la rétention
+#         miaos-sauvegarde liste      → instantanés disponibles
+#         miaos-sauvegarde restaure <chemin> [instantané]  → restaure dans ~/Restauration/
+set -euo pipefail
+set -a; . "$HOME/.config/miaos/secrets.env"; set +a
+export RESTIC_REPOSITORY="sftp:serveur:{{DOSSIER_SAUVEGARDE}}/miaos-surface-sauvegarde"
+: "${RESTIC_PASSWORD:?RESTIC_PASSWORD absent de secrets.env}"
+etat="$HOME/.local/share/miaos/sauvegarde.etat"; mkdir -p "$(dirname "$etat")"
+exclusions="$HOME/.config/miaos/sauvegarde-exclusions.txt"
+
+case "${1:-sauvegarde}" in
+  liste)    exec restic snapshots ;;
+  restaure) exec restic restore "${3:-latest}" --target "$HOME/Restauration" --include "${2:?chemin à restaurer}" ;;
+  sauvegarde)
+    if restic backup "$HOME" --exclude-file "$exclusions" --exclude-caches --one-file-system --tag miaos -q \
+       && restic forget --tag miaos --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune -q; then
+      echo "ok $(date -Iseconds)" > "$etat"
+    else
+      echo "echec $(date -Iseconds)" > "$etat"
+      notify-send -a "MiaOS" -i dialog-warning "Sauvegarde échouée" "La sauvegarde vers le serveur de la maison n'a pas pu se faire. Détails : journalctl --user -u miaos-sauvegarde" || true
+      exit 1
+    fi ;;
+  *) echo "Usage : $0 [sauvegarde|liste|restaure <chemin> [instantané]]"; exit 2 ;;
+esac

@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""MiaOS — « Parler à MiaOS » (recommandation 11). Python standard, sans dépendance.
+
+Un appui (Meta+H, bouton micro de la barre) : bip, écoute jusqu'à ce que vous vous taisiez,
+puis Home Assistant (assistant « MiaOS », portugais) : Whisper → compréhension → voix Piper.
+Un 2e appui pendant l'écoute arrête l'enregistrement tout de suite.
+Les appareils sensibles (cuisinière, congélateur, PC…) ne sont pas exposés à la voix (install-voix.sh).
+Médias (traités sur le Surface, sans passer par Home Assistant) : « toca Daft Punk », « põe o álbum … »,
+« pausa », « continua », « próxima », « anterior », « novidades » (voir COMMANDES_MEDIAS).
+
+Usage : miaos-voix            écouter puis répondre
+        miaos-voix "texte"    envoyer une phrase écrite (sans micro), réponse parlée
+        miaos-voix micro      test du micro : enregistre 4 s et affiche ce qui a été compris
+"""
+import array, json, math, os, re, shlex, signal, subprocess, sys, tempfile, time, urllib.request, wave
+from pathlib import Path
+
+HA = "http://{{SERVEUR_IP}}:8123"
+LANGUE, AGENT = "pt", "conversation.home_assistant"
+TAUX = 16000
+CACHE = Path.home() / ".cache/miaos"
+PID = CACHE / "voix.pid"
+SONS = Path.home() / ".local/share/sounds/miaos"
+# micro interne du Surface Pro 5 (Realtek ALC298) : l'amplification au maximum (+30 dB) sature tout
+REGLAGE_MICRO = ["amixer", "-q", "-c", "0", "sset", "Internal Mic Boost", "0"]
+CONVERSATION = CACHE / "voix-conversation.json"     # garde le contexte 5 min (« e desliga-a »)
+# petites corrections de transcription fréquentes
+CORRECTIONS = [(r"^\s*(miaos|jarves|jarbas)[,.!]?\s*", ""), (r"^diga\b", "liga"), (r"^\s+|\s+$", "")]
+MEDIAS = Path(__file__).resolve().parent / "miaos-medias"
+# phrases complètes (sans ponctuation finale) → commande du lecteur actif, réponse parlée
+COMMANDES_MEDIAS = [
+    (r"(pausa|pausar|pausa a música|para a música|pára a música)", "pause", "Em pausa."),
+    (r"(continua|continuar|retoma|retomar)( a música)?", "reprise", "A continuar."),
+    (r"(próxima|proxima|seguinte|passa|passa à próxima|próxima música)", "suivant", ""),
+    (r"(anterior|música anterior|volta atrás)", "precedent", ""),
+]
+# « toca X », « põe X », « quero ouvir X », « toca o álbum X »…
+JOUE = r"^(toca|tocar|põe|poe|coloca|quero ouvir|ouvir)( a)?( música| musica| músicas| o álbum| o album| álbum| album)?( de| do| da| dos| das)?\s+(?P<q>.+)$"
+
+
+def jeton():
+    for l in (Path.home() / ".config/miaos/secrets.env").read_text().splitlines():
+        if l.startswith("HA_TOKEN="):
+            return (shlex.split(l.split("=", 1)[1]) or [""])[0]
+    sys.exit("HA_TOKEN absent de ~/.config/miaos/secrets.env")
+
+
+def ha(chemin, donnees=None, entetes=None, brut=False, delai=30):
+    req = urllib.request.Request(HA + chemin, data=donnees, method="POST" if donnees is not None else "GET")
+    req.add_header("Authorization", "Bearer " + jeton())
+    for k, v in (entetes or {}).items():
+        req.add_header(k, v)
+    with urllib.request.urlopen(req, timeout=delai) as r:
+        return r.read() if brut else json.load(r)
+
+
+def notif(titre, texte="", id_=None, urgence="normal"):
+    cmd = ["notify-send", "-a", "MiaOS", "-i", "miaos-micro", "-u", urgence, "-p"]
+    if id_:
+        cmd += ["-r", str(id_)]
+    r = subprocess.run(cmd + [titre, texte], capture_output=True, text=True)
+    return r.stdout.strip() or id_
+
+
+def bip(nom):
+    f = SONS / f"{nom}.wav"
+    if not f.exists():   # bips originaux générés au premier usage
+        SONS.mkdir(parents=True, exist_ok=True)
+        notes = {"ecoute": (880, 1320), "fin": (1320, 880)}[nom]
+        ech = array.array("h")
+        for n, freq in enumerate(notes):
+            for i in range(int(TAUX * 0.07)):
+                env = math.sin(math.pi * i / (TAUX * 0.07))
+                ech.append(int(9000 * env * math.sin(2 * math.pi * freq * i / TAUX)))
+        with wave.open(str(f), "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(TAUX); w.writeframes(ech.tobytes())
+    subprocess.Popen(["pw-play", str(f)], stderr=subprocess.DEVNULL)
+
+
+def rms(bloc):
+    a = array.array("h", bloc)
+    return math.sqrt(sum(x * x for x in a) / len(a)) if a else 0
+
+
+def enregistre(max_s=10.0, silence_fin=1.2, attente_max=5.0, fixe=None):
+    """Enregistre jusqu'au silence qui suit la parole. Renvoie l'audio PCM 16 kHz mono 16 bits."""
+    arret = {"demande": False}
+    subprocess.run(REGLAGE_MICRO, stderr=subprocess.DEVNULL, check=False)
+    signal.signal(signal.SIGUSR1, lambda *_: arret.update(demande=True))
+    p = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-f", "pulse", "-i", "default",
+                          "-ac", "1", "-ar", str(TAUX), "-f", "s16le", "-"], stdout=subprocess.PIPE)
+    taille = TAUX // 10 * 2          # blocs de 100 ms
+    audio, fond, parle, dernier_son, n = bytearray(), [], False, 0.0, 0
+    try:
+        while not arret["demande"]:
+            bloc = p.stdout.read(taille)
+            if not bloc:
+                break
+            n += 1
+            t = n * 0.1                               # temps en durée de son reçue (pas l'horloge)
+            if t <= 0.3:
+                continue                              # clic de démarrage du micro (saturé) : ignoré
+            audio += bloc
+            if fixe:
+                if t >= fixe: break
+                continue
+            e = rms(bloc)
+            if t <= 0.6 or not fond:
+                fond.append(e); continue              # bruit de fond de la pièce (après le bip)
+            seuil = max(400, 2.2 * (sum(fond) / len(fond)))
+            if e > seuil:
+                parle, dernier_son = True, t
+            if parle and t - dernier_son > silence_fin:
+                break
+            if not parle and t > attente_max:
+                return b""
+            if t > max_s:
+                break
+    finally:
+        p.terminate(); p.wait()
+    return bytes(audio)
+
+
+def transcrit(audio):
+    r = ha("/api/stt/stt.faster_whisper", audio, {
+        "X-Speech-Content": f"format=wav; codec=pcm; sample_rate={TAUX}; bit_rate=16; channel=1; language={LANGUE}",
+        "Content-Type": "application/octet-stream"}, delai=60)
+    texte = r.get("text") or ""
+    for motif, rempl in CORRECTIONS:
+        texte = re.sub(motif, rempl, texte, flags=re.I)
+    return texte
+
+
+def comprend(texte):
+    corps = {"text": texte, "language": LANGUE, "agent_id": AGENT}
+    try:
+        c = json.loads(CONVERSATION.read_text())
+        if time.time() - c["t"] < 300:
+            corps["conversation_id"] = c["id"]
+    except Exception:
+        pass
+    r = ha("/api/conversation/process", json.dumps(corps).encode(), {"Content-Type": "application/json"})
+    if r.get("conversation_id"):
+        CONVERSATION.write_text(json.dumps({"id": r["conversation_id"], "t": time.time()}))
+    rep = r.get("response", {})
+    return rep.get("speech", {}).get("plain", {}).get("speech", ""), rep.get("response_type")
+
+
+def wav_complet(son):
+    """Piper envoie un WAV « en flux » (tailles à 0 dans l'en-tête) : pw-play n'en jouerait rien."""
+    d = son.find(b"data")
+    if son[:4] != b"RIFF" or d < 0:
+        return son
+    son = bytearray(son)
+    son[4:8] = (len(son) - 8).to_bytes(4, "little")
+    son[d + 4:d + 8] = (len(son) - d - 8).to_bytes(4, "little")
+    return bytes(son)
+
+
+def parle(texte):
+    if not texte:
+        return
+    u = ha("/api/tts_get_url", json.dumps({"engine_id": "tts.piper", "message": texte, "language": "pt_PT",
+                                            "options": {"preferred_format": "wav"}}).encode(),
+           {"Content-Type": "application/json"})
+    son = wav_complet(ha(u["path"], brut=True))   # chemin local : l'URL complète pointe vers Tailscale
+    with tempfile.NamedTemporaryFile(suffix=".wav", dir=CACHE) as f:
+        f.write(son); f.flush()
+        subprocess.run(["pw-play", f.name], stderr=subprocess.DEVNULL)
+
+
+def medias_local(texte):
+    """Commandes médias reconnues sur le Surface ; renvoie la réponse à dire, ou None (→ Home Assistant)."""
+    t = re.sub(r"[.!?,]+$", "", texte.strip()).lower()
+    for motif, cmd, rep in COMMANDES_MEDIAS:
+        if re.fullmatch(motif, t):
+            ok = subprocess.run([str(MEDIAS), cmd]).returncode == 0
+            return rep if ok else "Não há nada a tocar."
+    m = re.match(JOUE, t)
+    if m:
+        q = m.group("q")
+        r = subprocess.run([str(MEDIAS), "joue", "--silencieux", q], capture_output=True, text=True)
+        if r.returncode == 0:
+            return f"A tocar {r.stdout.strip() or q}."
+        # rien trouvé dans la musique (« põe a luz a 50 % »…) → Home Assistant comme avant
+    if re.fullmatch(r"(quais são as |há )?novidades|o que há de novo", t):
+        try:
+            d = json.loads(subprocess.run([str(MEDIAS), "carte"], capture_output=True, text=True, timeout=20).stdout)
+            noms = [n["titre"] for n in d["nouveautes"][:3]]
+            return "Novidades no Jellyfin: " + ", ".join(noms) + "." if noms else "Não há novidades."
+        except Exception:
+            return "O servidor de vídeo não responde."
+    return None
+
+
+def repond(texte, nid=None):
+    local = medias_local(texte)
+    if local is not None:
+        notif("MiaOS", f"Vous : « {texte} »\nMiaOS : {local}", nid)
+        parle(local)
+        return
+    nid = notif("MiaOS réfléchit…", f"« {texte} »", nid)
+    reponse, genre = comprend(texte)
+    nid = notif("MiaOS", f"Vous : « {texte} »\nMiaOS : {reponse}", nid,
+                "critical" if genre == "error" else "normal")
+    parle(reponse)
+
+
+def main():
+    CACHE.mkdir(parents=True, exist_ok=True)
+    args = sys.argv[1:]
+    if args and args[0] == "micro":
+        print("Parlez maintenant (4 s)…"); bip("ecoute")
+        a = enregistre(fixe=4.0); bip("fin")
+        print(f"niveau moyen : {rms(a):.0f}  →  compris : « {transcrit(a)} »")
+        return
+    if args:
+        repond(" ".join(args)); return
+
+    # 2e appui pendant l'écoute → arrêter l'enregistrement
+    try:
+        autre = int(PID.read_text())
+        if b"miaos-voix" in Path(f"/proc/{autre}/cmdline").read_bytes():   # pas un PID recyclé
+            os.kill(autre, signal.SIGUSR1); return
+    except (OSError, ValueError):
+        pass
+    PID.write_text(str(os.getpid()))
+    try:
+        bip("ecoute")
+        nid = notif("MiaOS écoute…", "Parlez en portugais. Appuyez de nouveau pour terminer.")
+        audio = enregistre()
+        PID.unlink(missing_ok=True)
+        bip("fin")
+        if not audio:
+            notif("MiaOS", "Je n'ai rien entendu.", nid); return
+        nid = notif("MiaOS transcrit…", "", nid)
+        texte = transcrit(audio)
+        if not texte:
+            notif("MiaOS", "Je n'ai pas compris.", nid); return
+        repond(texte, nid)
+    except Exception as e:
+        notif("MiaOS", f"Erreur de l'assistant vocal : {e}", urgence="critical")
+    finally:
+        PID.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    main()

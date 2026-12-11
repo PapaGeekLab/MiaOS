@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Médias MiaOS
+Comment=Films et séries Jellyfin, artistes et albums Navidrome
+Type=Service
+Icon=miaos-jellyfin
+X-KDE-PluginInfo-Name=miaos-medias
+X-KDE-PluginInfo-Version=1.0
+X-KDE-PluginInfo-EnabledByDefault=true
+X-Plasma-API=DBus
+X-Plasma-DBusRunner-Service=org.miaos.KRunnerMedias
+X-Plasma-DBusRunner-Path=/medias
+X-Plasma-Runner-Min-Letter-Count=3
+X-Plasma-Request-Actions-Once=true

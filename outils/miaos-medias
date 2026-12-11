@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""MiaOS — médias du serveur de la maison sur le Surface (lecture seule côté serveur).
+
+  miaos-medias veille            nouveaux films/épisodes dans Jellyfin → notification « Regarder »
+                                  (minuteur miaos-medias-veille.timer, toutes les 15 min)
+  miaos-medias carte             données de la carte « Médias » (à reprendre + nouveautés), en JSON
+  miaos-medias regarde <id>      ouvre la fiche Jellyfin (lecture, reprise) dans une fenêtre dédiée
+  miaos-medias emporter <id>     copie un film / un épisode / une saison sur le Surface (~/Vidéos/Emportés)
+  miaos-medias joue <recherche>  joue un artiste, un album ou des morceaux de Navidrome (Vidéos/Haruna)
+  miaos-medias pause|suivant|precedent|reprise   commande le lecteur actif
+"""
+import json, re, shutil, subprocess, sys, time, urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from miaos_medias import ETAT, JELLYFIN, Jellyfin, Navidrome, lecteur_actif, _prive  # noqa: E402
+
+EMPORTES = Path.home() / "Vidéos/Emportés"
+WEBAPP = Path.home() / ".local/bin/miaos-webapp"
+
+
+def notif(titre, texte="", icone="miaos-jellyfin", nid=None, actions=(), attendre=False, delai=None):
+    cmd = ["notify-send", "-a", "MiaOS", "-i", icone, "-p"]
+    if nid:
+        cmd += ["-r", str(nid)]
+    if delai:
+        cmd += ["-t", str(delai)]
+    for a in actions:
+        cmd += ["-A", a]
+    cmd += [titre, texte]
+    if actions and attendre:
+        sortie = subprocess.run(cmd, capture_output=True, text=True).stdout.split()
+        return sortie   # [id, action choisie]
+    r = subprocess.run(cmd, capture_output=True, text=True).stdout.split()
+    return int(r[0]) if r and r[0].isdigit() else None
+
+
+def regarde(iid):
+    subprocess.Popen([str(WEBAPP), "jellyfin", Jellyfin().page(iid)], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+# ── n°7 : « ton film est prêt » ──────────────────────────────────────────
+def veille():
+    f = ETAT / "vus.json"
+    nouveaux = Jellyfin().nouveautes(30, groupe=False)
+    try:
+        vus = set(json.loads(f.read_text()))
+    except (OSError, ValueError):
+        vus = None                       # premier passage : on mémorise sans notifier
+    ids = {n["id"] for n in nouveaux}
+    if vus is not None:
+        frais = [n for n in nouveaux if n["id"] not in vus]
+        if len(frais) == 1:
+            n = frais[0]
+            _notif_regarder(f"🎬 Prêt à regarder : {n['titre']}", n["detail"], n["id"])
+        elif frais:
+            noms = ", ".join(dict.fromkeys(n["titre"] for n in frais))
+            _notif_regarder(f"🎬 {len(frais)} nouveautés dans Jellyfin", noms[:240], frais[0]["id"])
+    _prive(f, json.dumps(sorted(ids | (vus or set()))[-500:]))
+
+
+def _notif_regarder(titre, texte, iid):
+    # la notification attend un clic sans bloquer la veille : processus détaché
+    subprocess.Popen([sys.executable, __file__, "_notif", titre, texte, iid], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _notif_attente(titre, texte, iid):
+    r = notif(titre, texte, actions=["regarder=Regarder", "emporter=Emporter"], attendre=True)
+    if len(r) > 1 and r[1] == "regarder":
+        regarde(iid)
+    elif len(r) > 1 and r[1] == "emporter":
+        emporter(iid)
+
+
+# ── n°8 + n°14 : carte « Médias » et briefing ────────────────────────────
+def carte():
+    j = Jellyfin()
+    d = {"reprendre": j.reprendre(2), "nouveautes": j.nouveautes(6), "t": int(time.time())}
+    _prive(ETAT / "carte.json", json.dumps(d, ensure_ascii=False))
+    print(json.dumps(d, ensure_ascii=False))
+
+
+# ── n°10 : emporter hors ligne ───────────────────────────────────────────
+def _propre(nom):
+    return re.sub(r'[\\/:*?"<>|]+', " ", nom).strip()
+
+
+def emporter(iid):
+    j = Jellyfin()
+    el = j.element(iid)
+    t = el.get("Type")
+    if t in ("Series", "Season"):
+        liste = j.episodes(iid)
+        dossier = EMPORTES / _propre(el.get("SeriesName") or el["Name"])
+        if t == "Season":
+            dossier /= _propre(el["Name"])
+    else:
+        liste, dossier = [el], EMPORTES
+        if t == "Episode":
+            dossier = EMPORTES / _propre(el.get("SeriesName", "Séries"))
+    liste = [e for e in liste if j.reel(e)]
+    if not liste:
+        notif("Emporter", "Pas encore téléchargé sur le serveur : rien à copier.", icone="miaos-emporter"); return
+    taille = sum((e.get("MediaSources") or [{}])[0].get("Size", 0) for e in liste)
+    libre = shutil.disk_usage(Path.home()).free
+    if taille > libre - 5e9:   # garde toujours 5 Go libres
+        notif("Emporter : pas assez de place", f"Il faut {taille/1e9:.1f} Go, il reste {libre/1e9:.1f} Go."); return
+    dossier.mkdir(parents=True, exist_ok=True)
+    titre = el.get("SeriesName") or el["Name"]
+    nid = notif(f"⬇️ Emporter : {titre}", f"{len(liste)} fichier(s), {taille/1e9:.1f} Go — début…", icone="miaos-emporter")
+    fait, debut, dernier = 0, time.monotonic(), 0.0
+    for n, e in enumerate(liste, 1):
+        src = (e.get("MediaSources") or [{}])[0]
+        ext = Path(e.get("Path") or src.get("Path") or "x.mkv").suffix or ".mkv"
+        nom = e["Name"] if e.get("Type") != "Episode" else \
+            f"S{e.get('ParentIndexNumber', 0):02d}E{e.get('IndexNumber', 0):02d} - {e['Name']}"
+        cible = dossier / (_propre(nom) + ext)
+        if cible.exists() and cible.stat().st_size == src.get("Size"):
+            fait += cible.stat().st_size; continue
+        tmp = cible.with_suffix(cible.suffix + ".partiel")
+        req = urllib.request.Request(f"{JELLYFIN}/Items/{e['Id']}/Download", headers=j.entetes())
+        with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as out:
+            while bloc := r.read(1 << 20):
+                out.write(bloc); fait += len(bloc)
+                if time.monotonic() - dernier > 3:
+                    dernier = time.monotonic()
+                    vitesse = fait / max(1, dernier - debut) / 1e6
+                    notif(f"⬇️ Emporter : {titre}",
+                          f"Fichier {n}/{len(liste)} · {fait/1e9:.1f} / {taille/1e9:.1f} Go · {vitesse:.0f} Mo/s",
+                          icone="miaos-emporter", nid=nid)
+        tmp.rename(cible)
+    notif(f"✅ Emporté : {titre}", f"Dans {dossier} — s'ouvre avec Vidéos (Haruna), même sans réseau.",
+          icone="miaos-emporter", nid=nid)
+
+
+# ── musique (Navidrome) et commandes du lecteur ──────────────────────────
+def joue(q, silencieux=False):
+    nd = Navidrome()
+    nom, morceaux = nd.morceaux_pour(q)
+    if not morceaux:
+        if not silencieux:
+            notif("Musique", f"Rien trouvé pour « {q} ».", icone="miaos-musique")
+        sys.exit(1)
+    f = nd.m3u(morceaux)
+    subprocess.Popen(["flatpak", "run", "--file-forwarding", "org.kde.haruna", "@@", str(f), "@@"],
+                     start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    notif(f"🎵 {nom}", f"{len(morceaux)} morceau(x) depuis Navidrome", icone="miaos-musique", delai=6000)
+    return nom
+
+
+def commande(c):
+    p = lecteur_actif()
+    if not p:
+        return False
+    {"pause": p.Pause, "reprise": p.Play, "suivant": p.Next, "precedent": p.Previous}[c]()
+    return True
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help", "aide"):
+        print(__doc__); return
+    c = a[0]
+    if c == "veille": veille()
+    elif c == "carte": carte()
+    elif c == "regarde": regarde(a[1])
+    elif c == "emporter": emporter(a[1])
+    elif c == "joue":
+        sil = "--silencieux" in a
+        print(joue(" ".join(x for x in a[1:] if x != "--silencieux"), sil))
+    elif c in ("pause", "reprise", "suivant", "precedent"): sys.exit(0 if commande(c) else 1)
+    elif c == "_notif": _notif_attente(*a[1:4])
+    else:
+        print(__doc__); sys.exit(2)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:   # serveur injoignable, identifiants absents…
+        print(f"miaos-medias : {e}", file=sys.stderr)
+        sys.exit(1)

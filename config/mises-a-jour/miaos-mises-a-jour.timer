@@ -1,0 +1,10 @@
+[Unit]
+Description=MiaOS — vérification des mises à jour (15 min après l'ouverture de session, puis chaque jour à 18 h)
+
+[Timer]
+OnStartupSec=15min
+OnCalendar=*-*-* 18:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

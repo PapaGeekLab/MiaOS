@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# MiaOS — recommandations 8 et 9 (Claude, 20/11/2026) : mode « dehors ».
+# Hors du Wi-Fi de la maison (liste /etc/miaos/reseau-maison) :
+#   - tout le trafic Internet passe par la maison (Tailscale, nœud de sortie « miaos »), sûr même sur un Wi-Fi public ;
+#     les appareils du réseau local où l'on se trouve (imprimante de l'hôtel…) restent joignables ;
+#   - les noms de domaine sont résolus par l'AdGuard de la maison (pubs et traqueurs bloqués partout).
+# À la maison : retour à la normale. Désactiver : sudo touch /etc/miaos/dehors-desactive
+# Correctif 20/11 après-midi : au démarrage, AUCUN réseau n'était encore connecté → le script se croyait « dehors »,
+# puis en revenant « à la maison » il effaçait le DNS du Wi-Fi (resolvectl revert) → plus de résolution de noms.
+#   1) sans connexion Wi-Fi/Ethernet active : on ne touche à rien ;
+#   2) on ne défait le mode dehors que s'il avait été appliqué (repère /run/miaos-dehors),
+#      puis on redemande à NetworkManager de remettre le DNS de la connexion (nmcli device reapply).
+SORTIE={{SERVEUR_TAILSCALE}}
+REPERE=/run/miaos-dehors
+maison=$(grep -v '^#' /etc/miaos/reseau-maison 2>/dev/null | sed '/^$/d')
+a_la_maison() {
+  local ssid
+  while read -r ssid; do [ -n "$ssid" ] && grep -qxF "$ssid" <<<"$maison" && return 0
+  done < <(nmcli -t -f NAME,TYPE con show --active | awk -F: '$2=="802-11-wireless"{print $1}')
+  return 1
+}
+case "${2:-check}" in up|down|connectivity-change|dhcp4-change|check) ;; *) exit 0 ;; esac
+command -v tailscale >/dev/null || exit 0
+interfaces=$(nmcli -t -f DEVICE,TYPE,STATE dev | awk -F: '($2=="wifi"||$2=="ethernet") && $3=="connecté" || ($2=="wifi"||$2=="ethernet") && $3=="connected"{print $1}')
+[ -n "$interfaces" ] || exit 0          # pas encore de réseau (démarrage) : on attend le prochain événement
+if a_la_maison || [ -f /etc/miaos/dehors-desactive ]; then
+  tailscale set --exit-node= 2>/dev/null
+  if [ -f "$REPERE" ]; then
+    rm -f "$REPERE"
+    for i in $interfaces; do resolvectl revert "$i" 2>/dev/null; nmcli device reapply "$i" >/dev/null 2>&1; done
+    logger -t miaos-dehors "retour à la maison : connexion directe, DNS du Wi-Fi rétabli"
+  fi
+else
+  if tailscale set --exit-node="$SORTIE" --exit-node-allow-lan-access=true 2>/dev/null; then
+    for i in $interfaces; do resolvectl dns "$i" "$SORTIE" 2>/dev/null; resolvectl domain "$i" "~." 2>/dev/null; done
+    touch "$REPERE"
+    logger -t miaos-dehors "dehors : Internet via la maison + AdGuard"
+  else
+    logger -t miaos-dehors "dehors : nœud de sortie indisponible — connexion directe"
+  fi
+fi

@@ -1,0 +1,9 @@
+# MiaOS — exclus de la sauvegarde restic (régénérables ou inutiles)
+/home/*/.cache
+/home/*/.local/share/Trash
+/home/*/.local/share/baloo
+/home/*/.snapshots
+/home/*/Restauration
+/home/*/.var/app/*/cache
+/home/*/miaos/build
+/home/*/.local/share/containers

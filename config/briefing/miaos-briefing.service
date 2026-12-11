@@ -1,0 +1,7 @@
+[Unit]
+Description=MiaOS — briefing du jour
+After=network-online.target graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/miaos-briefing

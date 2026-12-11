@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Briefing MiaOS
+Comment=Météo, maison, serveur et santé du système en un coup d'œil
+Exec=miaos-briefing --force
+Icon=miaos
+Categories=Utility;
